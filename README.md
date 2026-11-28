@@ -13,3 +13,5 @@ Next: per-policy counters, transactional actuation with fixtures, event-driven m
 License selection is pending owner confirmation; no third-party redistribution license is granted by this README.
 
 M1 adds a durable single-operation transaction protocol for simulated actuators. It requires an exclusive owner of a private journal directory; real sysfs is not an atomic CAS interface. Prepared-but-unconfirmed operations are not automatically reversed. No real hardware writes are enabled.
+
+M2 introduces a blocking epoll reactor with one-shot monotonic timerfd and coalescing eventfd notifications on x86_64 and AArch64 Linux/Android. `socpulse watch 10` exercises adaptive read-only sampling. Journal opening requires a trusted mode-0700 directory, a kernel boot ID, and an exclusive standard-library OS file lock. Cross-boot records are preserved for manual investigation, never replayed. No live kernel writes or device compatibility claims. Real sysfs cannot provide the atomic CAS required by the fixture contract.

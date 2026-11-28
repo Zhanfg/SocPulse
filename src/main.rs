@@ -21,7 +21,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let value = utilization_bps(a, b).ok_or("invalid counter delta")?;
             println!("cpu utilization: {}.{:02}%", value / 100, value % 100);
         }
-        _ => return Err("usage: socpulse probe [percent] | load".into()),
+        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+        Some("watch") => {
+            use socpulse::runtime::{sample_interval, Reactor};
+            let count: u16 = args.next().unwrap_or_else(|| "10".into()).parse()?;
+            if !(1..=1000).contains(&count) || args.next().is_some() {
+                return Err("usage: socpulse watch [1..1000]".into());
+            }
+            let reactor = Reactor::new()?;
+            let mut previous = parse_cpu_stat(&fs::read_to_string("/proc/stat")?).ok_or("invalid /proc/stat")?;
+            let mut load = None;
+            for _ in 0..count {
+                reactor.arm(sample_interval(load))?;
+                while reactor.wait()?.timer == 0 {}
+                let current = parse_cpu_stat(&fs::read_to_string("/proc/stat")?).ok_or("invalid /proc/stat")?;
+                load = utilization_bps(previous, current);
+                previous = current;
+                match load {
+                    Some(v) => println!("cpu utilization: {}.{:02}%", v / 100, v % 100),
+                    None => println!("cpu utilization: unknown"),
+                }
+            }
+        }
+        _ => return Err("usage: socpulse probe [percent] | load | watch [count]".into()),
     }
     Ok(())
 }
