@@ -1,0 +1,12 @@
+[package]
+name = "socpulse"
+version = "0.1.0-alpha.1"
+edition = "2021"
+description = "Read-only Android/Linux CPU telemetry and energy policy planning"
+publish = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
