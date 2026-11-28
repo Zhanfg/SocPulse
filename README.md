@@ -11,3 +11,5 @@ CI tests the host build and cross-compiles an Android ARM64 executable with NDK.
 Next: per-policy counters, transactional actuation with fixtures, event-driven monitoring, GPU/thermal feedback, Android-specific adapters, optional BPF and packaging. Never bypass hardware thermal protection.
 
 License selection is pending owner confirmation; no third-party redistribution license is granted by this README.
+
+M1 adds a durable single-operation transaction protocol for simulated actuators. It requires an exclusive owner of a private journal directory; real sysfs is not an atomic CAS interface. Prepared-but-unconfirmed operations are not automatically reversed. No real hardware writes are enabled.
