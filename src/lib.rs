@@ -125,3 +125,6 @@ mod tests {
     #[test] fn overflow() { assert_eq!(parse_cpu_stat("cpu 18446744073709551615 1 0 0"), None); }
     #[test] fn idle_exceeds_total_delta() { assert_eq!(utilization_bps(CpuTicks {total: 100, idle: 20}, CpuTicks {total: 110, idle: 40}), None); }
 }
+
+/// Transaction protocol for fixture backends.
+pub mod transaction;
