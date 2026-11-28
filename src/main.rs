@@ -43,7 +43,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        _ => return Err("usage: socpulse probe [percent] | load | watch [count]".into()),
+        Some("inspect") if args.next().is_none() => {
+            use socpulse::telemetry::{group_utilization, per_cpu, policy_cpus, read_kgsl};
+            let root = Path::new("/sys/devices/system/cpu/cpufreq");
+            let policies = discover(root)?;
+            let before = per_cpu(&fs::read_to_string("/proc/stat")?)?;
+            thread::sleep(Duration::from_millis(250));
+            let after = per_cpu(&fs::read_to_string("/proc/stat")?)?;
+            for p in policies {
+                let cpus = policy_cpus(root, p.id)?;
+                println!("policy{} cpus={:?} utilization_bps={:?}", p.id, cpus, group_utilization(&cpus, &before, &after));
+            }
+            println!("kgsl={:?}", read_kgsl(Path::new("/sys/class/kgsl/kgsl-3d0"))?);
+        }
+        _ => return Err("usage: socpulse probe [percent] | load | watch [count] | inspect".into()),
     }
     Ok(())
 }

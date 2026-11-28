@@ -131,3 +131,6 @@ pub mod transaction;
 
 #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub mod runtime;
+
+pub mod telemetry;
+pub mod policy;
