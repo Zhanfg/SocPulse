@@ -3,6 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Snapshot {
@@ -66,16 +67,57 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// Store for a caller-owned, private directory. One exclusive writer only.
-/// A real daemon must enforce process ownership before opening this store.
-pub struct Journal { directory: PathBuf }
+/// Store in a trusted private directory. Holds an exclusive OS file lock
+/// until drop. Never opens a transaction from a different kernel boot.
+pub struct Journal { directory: PathBuf, _lock: File }
+
+/// Create a private journal directory without changing an existing directory.
+pub fn create_private_directory(directory: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(directory)
+}
+
+fn validate_boot_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().enumerate().all(|(i, b)| {
+        if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
+    })
+}
 
 impl Journal {
     pub fn open(directory: &Path) -> io::Result<Self> {
-        if !fs::symlink_metadata(directory)?.file_type().is_dir() {
-            return Err(invalid("journal directory required"));
+        let id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        Self::open_for_boot(directory, id.trim())
+    }
+    fn open_for_boot(directory: &Path, id: &str) -> io::Result<Self> {
+        if !validate_boot_id(id) { return Err(invalid("invalid boot identity")); }
+        let meta = fs::symlink_metadata(directory)?;
+        if !meta.file_type().is_dir() || meta.permissions().mode() & 0o077 != 0 {
+            return Err(invalid("private journal directory required"));
         }
-        Ok(Self { directory: directory.to_path_buf() })
+        let lock = OpenOptions::new().read(true).write(true).create(true)
+            .truncate(false).mode(0o600).open(directory.join("owner.lock"))?;
+        lock.try_lock().map_err(io::Error::from)?;
+        let boot = directory.join("boot");
+        match fs::read_to_string(&boot) {
+            Ok(saved) if saved.trim() == id => {}
+            Ok(_) => return Err(invalid("journal belongs to another boot")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Refuse to adopt legacy or interrupted transactions without a boot ID.
+                for path in ["transaction", "transaction.next"] {
+                    match fs::symlink_metadata(directory.join(path)) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                        Ok(_) => return Err(invalid("unbound journal record")),
+                    }
+                }
+                let mut f = OpenOptions::new().write(true).create_new(true)
+                    .mode(0o600).open(boot)?;
+                writeln!(f, "{id}")?;
+                f.sync_all()?;
+                File::open(directory)?.sync_all()?;
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(Self { directory: directory.to_path_buf(), _lock: lock })
     }
     fn path(&self) -> PathBuf { self.directory.join("transaction") }
     fn sync_directory(&self) -> io::Result<()> { File::open(&self.directory)?.sync_all() }
@@ -89,7 +131,7 @@ impl Journal {
     fn store(&self, record: Record) -> io::Result<()> {
         let temporary = self.directory.join("transaction.next");
         // A stale temporary file is not authoritative; fail closed.
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
         f.write_all(record.encode().as_bytes())?;
         f.sync_all()?;
         fs::rename(temporary, self.path())?;
@@ -142,7 +184,7 @@ mod tests {
         fn new() -> Self {
             let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
             let p = std::env::temp_dir().join(format!("socpulse-journal-{}-{t}", std::process::id()));
-            fs::create_dir(&p).unwrap();
+            create_private_directory(&p).unwrap();
             Self(p)
         }
     }
@@ -167,6 +209,7 @@ mod tests {
         let mut j = Journal::open(&dir.0).unwrap();
         assert_eq!(j.apply(&mut backend, 4, 1200).unwrap(), Outcome::Applied);
         assert_eq!(j.read().unwrap().unwrap().phase, Phase::Applied);
+        drop(j);
         let mut reopened = Journal::open(&dir.0).unwrap();
         assert_eq!(reopened.recover(&mut backend).unwrap(), Outcome::Restored);
         assert_eq!(backend.snapshot.maximum, 2000);
@@ -256,5 +299,37 @@ mod tests {
         let mut j = Journal::open(&dir.0).unwrap();
         let mut b = Fake::new();
         assert_eq!(j.recover(&mut b).unwrap(), Outcome::NoRecord);
+    }
+
+    #[test]
+    fn second_owner_rejected_until_drop() {
+        let dir = Temp::new();
+        let a = Journal::open(&dir.0).unwrap();
+        assert!(Journal::open(&dir.0).is_err());
+        drop(a);
+        assert!(Journal::open(&dir.0).is_ok());
+    }
+    #[test]
+    fn foreign_boot_rejected_without_touching_record() {
+        let dir = Temp::new();
+        let mut j = Journal::open_for_boot(&dir.0, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap();
+        let mut b = Fake::new();
+        j.apply(&mut b, 4, 1200).unwrap();
+        let saved = fs::read(dir.0.join("transaction")).unwrap();
+        drop(j);
+        assert!(Journal::open_for_boot(&dir.0, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb").is_err());
+        assert_eq!(fs::read(dir.0.join("transaction")).unwrap(), saved);
+    }
+    #[test]
+    fn unbound_record_cannot_be_adopted() {
+        let dir = Temp::new();
+        fs::write(dir.0.join("transaction"), "legacy").unwrap();
+        assert!(Journal::open(&dir.0).is_err());
+    }
+    #[test]
+    fn permissive_directory_rejected() {
+        let dir = Temp::new();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Journal::open(&dir.0).is_err());
     }
 }
